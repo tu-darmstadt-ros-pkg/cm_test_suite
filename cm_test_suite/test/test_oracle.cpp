@@ -291,6 +291,22 @@ TEST(Switch, a_rejection_after_a_fault_may_leave_the_request_stopped)
   EXPECT_FALSE(check_switch(step, outcome(false, before, unrelated, {"arm_pos"})).empty());
 }
 
+// A CM with restart_readers_after_fault starts the reader in idle work, during whatever comes next
+TEST(Switch, only_a_restarting_reader_may_start_beside_a_rejected_request)
+{
+  const Snapshot before = snapshot({"base_vel"});
+  const Snapshot after = snapshot({"base_vel", "jsb"});
+  const auto step = request(Strictness::Strict, {"arm_ik"});
+  Outcome restarting = outcome(false, before, after);
+  EXPECT_FALSE(check_switch(step, restarting).empty());
+  restarting.restarting_readers = {"jsb"};
+  EXPECT_TRUE(check_switch(step, restarting).empty());
+  const Snapshot unrelated = snapshot({"base_vel", "arm_pos"});
+  Outcome other = outcome(false, before, unrelated);
+  other.restarting_readers = {"jsb"};
+  EXPECT_FALSE(check_switch(step, other).empty());
+}
+
 TEST(Switch, a_rejection_at_the_deadline_may_leave_what_a_stop_of_the_request_reaches_stopped)
 {
   // switch strict -wrist hold, whose rollback the deadline cut short
@@ -494,6 +510,20 @@ TEST(Switch, hardware_may_only_change_where_a_fault_hit)
     check_switch(request(Strictness::Strict, {"jsb"}), outcome(false, before, after)).empty());
   Outcome excused{false, before, after, {}, {"arm"}};
   EXPECT_TRUE(check_switch(request(Strictness::Strict, {"jsb"}), excused).empty());
+}
+
+TEST(Fault, only_a_restarting_reader_may_start_after_it)
+{
+  const Snapshot before = snapshot({"base_vel"});
+  const Snapshot after = snapshot({"base_vel", "jsb"});
+  Outcome restarting = outcome(true, before, after);
+  EXPECT_FALSE(check_fault(restarting).empty());
+  restarting.restarting_readers = {"jsb"};
+  EXPECT_TRUE(check_fault(restarting).empty());
+  const Snapshot unrelated = snapshot({"base_vel", "arm_pos"});
+  Outcome other = outcome(true, before, unrelated);
+  other.restarting_readers = {"jsb"};
+  EXPECT_FALSE(check_fault(other).empty());
 }
 
 TEST(Fault, never_unloads_a_controller)

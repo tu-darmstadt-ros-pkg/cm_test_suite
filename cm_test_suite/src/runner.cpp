@@ -373,11 +373,23 @@ private:
     {
       excused.merge(oracle::affected_by(failed, *unchecked, started));
     }
+    bool hardware_failed = false;
     for (const auto & target : failed)
     {
       if (target.kind == TargetKind::Hardware)
       {
         hardware_excused.insert(rig::hardware().at(target.index).name);
+        hardware_failed = true;
+      }
+    }
+    if (hardware_failed && options_.capabilities.restart_readers_after_fault)
+    {
+      for (const auto & name : excused)
+      {
+        if (startup_reader(name))
+        {
+          restarting_readers_.insert(name);
+        }
       }
     }
     const oracle::Outcome outcome{
@@ -387,7 +399,8 @@ private:
       excused,
       hardware_excused,
       operation.duration >= options_.config.switch_timeout,
-      unchecked_lifecycle};
+      unchecked_lifecycle,
+      restarting_readers_};
     std::visit(
       Overloaded{
         [&](const SwitchStep & s) { report(check::OUTCOME, oracle::check_switch(s, outcome)); },
@@ -406,6 +419,26 @@ private:
         [&](const SlowIoStep &) { report(check::OUTCOME, oracle::check_fault(outcome)); },
         [&](const ShutdownStep &) {}},
       step);
+    for (const auto & name : oracle::controllers_in(after, Lifecycle::Active))
+    {
+      restarting_readers_.erase(name);
+    }
+    // An accepted stop wins over the restart a fault during it asked for
+    if (switch_step && *operation.accepted)
+    {
+      for (const auto & name : switch_step->deactivate)
+      {
+        restarting_readers_.erase(name);
+      }
+    }
+  }
+
+  /// Like a joint state broadcaster of the startup profile.
+  static bool startup_reader(const std::string & name)
+  {
+    const auto & controller = rig::controllers().at(*rig::controller_index(name));
+    return rig::startup_profile().controllers_active.count(name) > 0 &&
+           controller.best_effort_states && controller.command_interfaces.empty();
   }
 
   std::vector<TimedAction> switch_actions(const SwitchStep & step)
@@ -1113,6 +1146,8 @@ private:
   std::optional<Snapshot> unchecked_before_;
   /// The controllers of unchecked lifecycle steps.
   Names unchecked_lifecycle_;
+  /// Startup readers a hardware fault stopped and that did not run again since.
+  Names restarting_readers_;
   std::string context_;
   RunResult result_;
 };

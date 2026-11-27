@@ -46,6 +46,9 @@ struct Capabilities
   /// Can bring a faulted hardware component back to active on request. Enables power cuts, whose
   /// recovery needs it.
   bool recover_hardware = false;
+  /// Starts a startup controller that only reads best effort states again once a hardware fault
+  /// stopped it, without that hardware. The oracle then allows that one start after a fault.
+  bool restart_readers_after_fault = false;
 };
 
 struct CmConfig
