@@ -67,7 +67,8 @@ void expect_controllers_unchanged(
     // A fired fault may stop its active unit, as in any other step
     const bool stopped_by_fault = outcome.excused.count(c.name) > 0 && after != Lifecycle::Active;
     const bool started =
-      may_start.count(c.name) > 0 && before == Lifecycle::Inactive && after == Lifecycle::Active;
+      (may_start.count(c.name) > 0 || outcome.restarting_readers.count(c.name) > 0) &&
+      before == Lifecycle::Inactive && after == Lifecycle::Active;
     if (
       c.name != except && before != after && !stopped_by_fault && !started &&
       !late_change(outcome, c.name, before, after) && !freed(before, after))
@@ -123,7 +124,7 @@ Findings check_switch(const SwitchStep & step, const Outcome & outcome)
   const Names deactivate = from(step.deactivate);
   const Names before = controllers_in(outcome.before, Lifecycle::Active);
   const Names after = controllers_in(outcome.after, Lifecycle::Active);
-  const Names gained = without(after, before);
+  const Names gained = without(without(after, before), outcome.restarting_readers);
   const Names lost = without(before, after);
 
   const bool expands = step.strictness != Strictness::Strict;
@@ -195,7 +196,7 @@ Findings check_fault(const Outcome & outcome)
   expect_hardware_unchanged(outcome, findings);
   const Names before = controllers_in(outcome.before, Lifecycle::Active);
   const Names after = controllers_in(outcome.after, Lifecycle::Active);
-  const Names gained = without(after, before);
+  const Names gained = without(without(after, before), outcome.restarting_readers);
   const Names lost = without(without(before, after), outcome.excused);
   if (!gained.empty())
   {

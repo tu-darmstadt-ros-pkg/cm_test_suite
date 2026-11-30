@@ -195,6 +195,9 @@ longest hang plus 1 s passed is a `settle` finding naming what kept it busy. The
 - `activity`: the same for the activity topic
 - `outcome`: the step lies within the bounds of its semantics, see `oracle_steps.cpp`. A rejection
   changes nothing beyond what fired faults excuse, and nothing is reactivated because of a fault.
+  The one exception is declared with `restart_readers_after_fault`: a startup controller that only
+  reads best effort states, like a joint state broadcaster, may start again after a hardware fault
+  stopped it, also during a later step.
   Hardware changes only where a fault hit or the step targets it. A restart (`+x -x`) must change
   the epoch. The oracle predicts no answer, only `expect=accept|reject` in scripts is enforced. The
   acceptance scripts require valid requests of every strictness to be accepted, and the accept
@@ -349,7 +352,8 @@ another thread and returns what `list_controllers` and `list_hardware_components
 `ros2_control_node` would. `shutdown()` brings everything down as on process exit, while cycles may
 still run. With the `startup` capability the CM loads and activates `CmConfig::startup` itself
 within 10 s, otherwise the harness does it through the operations. Power cuts need
-`recover_hardware`. Judging requires every capability.
+`recover_hardware`. Judging requires every capability except `restart_readers_after_fault`, which
+only declares that one reactivation after a fault.
 
 Your CM library must not link `cm_test_suite`, only your test does. `reported()` must call your
 real list services and `activity()` must read your real activity topic, and the CM must not behave

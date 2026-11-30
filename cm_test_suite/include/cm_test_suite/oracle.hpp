@@ -105,6 +105,9 @@ struct Outcome
   /// Controllers of the unchecked lifecycle steps before this one, which may still change their
   /// state while this step runs, never to or from active.
   Names unchecked_lifecycle{};
+  /// Startup readers a hardware fault stopped, which may start again
+  /// (Capabilities::restart_readers_after_fault).
+  Names restarting_readers{};
 };
 
 /// A rejected switch that ran into its deadline may leave the request, the providers claimed by the
