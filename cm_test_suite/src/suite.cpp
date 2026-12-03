@@ -34,6 +34,7 @@
 #include "cm_test_suite/runner.hpp"
 #include "cm_test_suite/shrink.hpp"
 #include "cm_test_suite/trace.hpp"
+#include "rcutils/logging.h"
 
 namespace cm_test_suite
 {
@@ -302,6 +303,10 @@ std::vector<std::filesystem::path> acceptance_scripts()
 
 void register_suite(const std::string & name, const Capabilities & capabilities, CmFactory factory)
 {
+  if (!std::getenv("CM_FUZZ_VERBOSE"))
+  {
+    rcutils_logging_set_default_logger_level(RCUTILS_LOG_SEVERITY_FATAL);
+  }
   const bool complete = capabilities.auto_switch && capabilities.force_auto_switch &&
                         capabilities.startup && capabilities.recover_hardware;
   if (env_number("CM_FUZZ_REQUIRE_ALL", 0) != 0 && !complete)

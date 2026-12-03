@@ -33,7 +33,6 @@
 #include "controller_manager_msgs/srv/switch_controller.hpp"
 #include "lifecycle_msgs/msg/state.hpp"
 #include "rclcpp/rclcpp.hpp"
-#include "rcutils/logging.h"
 
 namespace
 {
@@ -253,10 +252,6 @@ int main(int argc, char ** argv)
 {
   testing::InitGoogleTest(&argc, argv);
   rclcpp::init(argc, argv);
-  if (!std::getenv("CM_FUZZ_VERBOSE"))
-  {
-    rcutils_logging_set_default_logger_level(RCUTILS_LOG_SEVERITY_FATAL);
-  }
   // Upstream answers AUTO and FORCE_AUTO with BEST_EFFORT, so it has neither
   cm_test_suite::Capabilities capabilities;
   capabilities.recover_hardware = true;

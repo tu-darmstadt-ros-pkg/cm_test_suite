@@ -75,7 +75,7 @@ add_library(
 set_target_properties(cm_test_suite PROPERTIES POSITION_INDEPENDENT_CODE ON)
 target_link_libraries(
   cm_test_suite PUBLIC cm_test_suite_core ament_index_cpp::ament_index_cpp
-                       GTest::gtest)
+                       GTest::gtest rclcpp::rclcpp)
 
 if(BUILD_TESTING)
   find_package(ament_cmake_gtest REQUIRED)
