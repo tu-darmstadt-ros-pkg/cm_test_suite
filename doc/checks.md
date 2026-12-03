@@ -1,34 +1,82 @@
 # What the suite checks
 
-Reference for suite maintainers and for disputing a finding. The README covers running the suite and
-adding a controller manager.
+Reference for suite maintainers and for anyone who wants to dispute a finding. The README covers
+running the suite and adding a controller manager.
 
-## Rig
+## Terms
 
-One fixed robot, complex enough to reach most failure combinations. Plugins look up their
-configuration in `rig.cpp` by name, so they need no parameters.
+| Term | Meaning |
+|---|---|
+| test robot (rig) | the mock hardware and controllers every test runs on, defined in `rig.cpp` |
+| truth | what the mock plugins record about themselves, independent of what the CM reports |
+| activation (epoch) | one period between on_activate and on_deactivate of a controller. Each activation gets a new number |
+| provider, user | in a chain, the user writes the reference interfaces the provider exports |
+| unit | the active controllers and hardware connected through chains and claimed interfaces |
+| step | one line of a test script, such as a switch or a load |
+| settled | the state after a step once nothing changes any more |
 
+## Test robot
+
+Every test runs on the same small robot. It contains just enough to reproduce the situations
+controller managers get wrong, such as deep chains, competing controllers and sync and async
+hardware side by side. The robot is defined in `rig.cpp`. The mock plugins look up their interfaces
+there by their name, so neither the URDF nor the controllers need parameters.
+
+### Hardware
+
+| Component | Runs | Joints | Command modes | States | On power cut |
+|---|---|---|---|---|---|
+| arm | sync | a1 a2 a3 | position, velocity | position, velocity | faults |
+| base | async | wl wr | velocity | position, velocity | faults |
+| flipper | sync | f1 | position, velocity | position | keeps running |
+| imu | async | | | imu/yaw | faults |
+
+A joint can be in one command mode at a time. Joint limits are huge (velocity 10^30, position ±2^53,
+wheels unlimited) so that enforcing them never changes a traced command. Only the
+[limit probes](#limit-probes) exceed them. `CM_FUZZ_ALL_ASYNC=1` makes every component async.
+
+### Controllers
+
+Commands flow down from the controllers to the hardware. Controllers with a thick border are active
+after startup. All controllers are loaded after startup.
+
+```mermaid
+flowchart TD
+  teleop --> whole_body
+  nav --> diff_drive
+  whole_body --> arm_ik & wrist & diff_drive & flipper_pos
+  arm_ik --> arm_vel
+  wrist --> arm_vel
+  diff_drive --> base_vel
+  arm_vel -->|velocity| arm[(arm)]
+  arm_pos -->|position| arm
+  base_vel -->|velocity| base[(base)]
+  flipper_pos -->|position| flipper[(flipper)]
+  flipper_vel -->|velocity| flipper
+
+  classDef active stroke-width:4px
+  class arm_vel,arm_ik,wrist,base_vel,diff_drive,flipper_pos active
 ```
-hardware   arm (sync)       a1 a2 a3   position | velocity   (one mode per joint)
-           base (async)     wl wr      velocity
-           flipper (sync)   f1         position | velocity   keeps running without power
-           imu (async)      imu/yaw    state only
 
-teleop ─► whole_body ─┬─► arm_ik ─┐
-                      ├─► wrist ──┴─► arm_vel ─► arm velocity     two writers on arm_vel
-nav ──────────────────┼─► diff_drive ─► base_vel ─► base          nav and whole_body compete
-                      └─► flipper_pos ─► flipper position
-arm_pos ─► arm position          flipper_vel ─► flipper velocity  mode conflicts
-jsb ◄ joint positions            monitor (no interfaces)
-odom_pub ◄ diff_drive/odom (exported state), imu/yaw
-```
+Controllers that only read states, plus diff_drive, which also reads one.
 
-- Startup profile: all hardware active, all controllers loaded, active
-  `jsb arm_vel arm_ik wrist base_vel diff_drive flipper_pos odom_pub`.
-- `CM_FUZZ_ALL_ASYNC=1` makes every component async, with arm in velocity mode and flipper in
-  position mode, without a watchdog.
-- Joint limits are velocity 10^30 and position ±2^53 (wheels wl and wr are continuous). States start
-  at 0. Tokens lie within these limits, so enforcing them changes no token.
+| Controller | Reads | Active after startup |
+|---|---|---|
+| jsb (joint state broadcaster) | joint positions of arm, base and flipper | yes |
+| odom_pub | `diff_drive/odom` (exported by diff_drive), `imu/yaw` | yes |
+| diff_drive | `imu/yaw` | yes |
+| monitor | nothing | no |
+
+What each part exercises:
+- **arm_ik and wrist** both write references of arm_vel. One provider with two users.
+- **nav and whole_body** both claim the references of diff_drive. Only one can be active.
+- **arm_pos and arm_vel**, **flipper_pos and flipper_vel** command different modes of the same
+  joints. Mode conflicts.
+- **teleop to arm** is a chain four levels deep. whole_body spans the sync arm and the async base.
+- **odom_pub** reads a state exported by a controller.
+- **jsb** reads states best effort like `joint_state_broadcaster` and also asks for `f1/effort`,
+  which does not exist.
+- **monitor** claims no interfaces.
 
 ## Time bounds
 
@@ -42,34 +90,46 @@ odom_pub ◄ diff_drive/odom (exported state), imu/yaw
 | list services and activity topic lag behind the truth | 500 ms | 500 ms |
 | CM with `startup` capability brings up the profile | 10 s | 10 s |
 
-## Tokens
+## How commands are traced
 
-Every command a controller writes is a token, a unique integer stored in the double. The truth
-records who minted it, in which activation (epoch) and cycle, and for which interface. A chainable
-controller derives each command token from the token in its reference and adds itself as a link.
+To catch a stale or foreign command, the suite must know where every value in a command interface
+came from. So the mock controllers never write physical values. Each write is a unique integer ID,
+a token, stored in the double. The truth records for each token which controller wrote it, in which
+activation and cycle, and for which interface.
 
-When hardware applies a command, it walks the chain down to the original writer. Every link must be
-active, in the activation that minted it, at most `MAX_COMMAND_AGE_CYCLES` (5) old, and routed to the
-right interface. NaN means no command and is always allowed.
+Example. arm_ik writes token 1042 into the reference `arm_vel/a1`. In its next update arm_vel reads
+1042 and writes token 1043 into `a1/velocity`, recording that 1043 came from 1042. When the arm
+hardware applies 1043, the suite follows the chain back to 1042 and checks every controller on it.
+Each one must
+- still be active, in the same activation that wrote the token
+- have written it at most 5 cycles ago (`MAX_COMMAND_AGE_CYCLES`)
+- have written it for this interface
 
-Async hardware gets two allowances.
-- It may apply data latched one cycle earlier, so a writer that stopped in the previous cycle still
-  counts (`CM_FUZZ_ASYNC_GRACE_CYCLES`, default 1, use 0 for a CM that holds async hardware before
-  its writer stops).
-- It runs on its own clock, so a value is stale only if it is also older than 5 ms. Otherwise the
-  microsecond cycles of the stepped mode would count the async thread's scheduling delay as age.
+NaN means no command and is always allowed.
 
-The 5 ms exclude run queue wait, so only sleeping, blocking or an old command ages a value.
-- Excluded is the wait of the async thread since its last write, mostly its wakeup on a loaded
-  machine, and the wait of the control loop in the whole cycle that minted the value, including
-  read only cycles and the part before the mint.
-- The two waits add up even where they overlap.
-- The age is taken at the start of the write, so a preemption between the two is not age.
-- Only the fuzz runs cover this per write baseline.
+### Async hardware
 
-The truth keeps a ring of the last 65536 tokens. A token that dropped out is stale for sync
-hardware. For async hardware it ages like the younger token in its slot, a lower bound, so a value
-applied once may pass while one applied repeatedly is caught. Its chain is not walked.
+Async hardware runs in its own thread and gets two allowances.
+- It may apply a value latched one cycle earlier, so the command of a writer that stopped in the
+  previous cycle still counts. `CM_FUZZ_ASYNC_GRACE_CYCLES` sets this (default 1, use 0 for a CM
+  that holds async hardware before the writer stops).
+- A value is stale only if it is also older than 5 ms. In stepped mode a cycle takes microseconds,
+  so 5 cycles would otherwise be shorter than the async thread's wakeup.
+
+The 5 ms count only real age, caused by sleeping, blocking or an old command. Time a thread spent
+waiting for a CPU does not count.
+- not counted is the async thread's wait since its last write and the control loop's wait during
+  the cycle that wrote the value
+- both waits are subtracted even where they overlap
+- the age is taken when the write starts
+- only the fuzz runs check this
+
+### Old tokens
+
+The truth keeps the last 65536 tokens. Sync hardware applying an older token is a stale value.
+For async hardware an older token counts as old as the token that replaced it in the table. This
+is a lower bound, so a value applied once may pass while one applied repeatedly is caught. Its
+chain is not followed.
 
 ## Hardware model
 
@@ -291,18 +351,7 @@ The suite itself is TSan clean, so every report is in the CM or its dependencies
 inside the sanitizer runtime can exceed the cycle bound, so a single `rt_blocking` under a sanitizer
 that does not replay is not a CM finding.
 
-## Legacy baseline
+## Upstream adapter
 
-When the suite was added on 2026-11-02, every acceptance and fuzz test failed on the existing
-ros2_control CM.
-- prepare and perform ran concurrently with read and write of the same hardware
-- users were activated before their providers and deactivated after them on errors
-- joint limits allocated in every update
-- commands of stopped, restarted or paused controllers kept being applied, also through a provider
-- async hardware wrote after a failed read
-- shutdown did not stop the hardware
-- AUTO stopped the users of a deactivated controller instead of rejecting
-- a switch could not return while the control loop stalled
-
-The legacy adapter declares neither AUTO nor FORCE_AUTO, because upstream answers both with
-BEST_EFFORT. Its runs skip those modes, and the power recovery uses a STRICT switch.
+The legacy adapter does not declare AUTO or FORCE_AUTO, because upstream treats both as
+BEST_EFFORT. Those tests are skipped for it, and the power recovery uses a STRICT switch.
